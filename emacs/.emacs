@@ -3,9 +3,9 @@
  ;; If you edit it by hand, you could mess it up, so be careful.
  ;; Your init file should contain only one such instance.
  ;; If there is more than one, they won't work right.
- '(global-command-log-mode t)
  '(package-selected-packages
-   '(org-alert tree-sitter org-superstar neotree kubernetes snow visual-fill-column visual-fill org-bullets beacon evil-magit magit counsel-projectile projectile hydra undo-tree evil-collection evil vil general doom-themes helpful counsel ivy-rich which-key rainbow-delimiters all-the-icons doom-modeline ivy command-log-mode use-package)))
+   '(exwm snow neotree kubernetes eshell-git-prompt rainbow-delimiters evil-nerd-commenter magit counsel-projectile projectile visual-fill-column org-bullets hydra helpful ivy-prescient counsel ivy-rich ivy which-key doom-modeline all-the-icons doom-themes evil-collection evil general no-littering auto-package-update use-package))
+ '(warning-suppress-types '((comp))))
 (custom-set-faces
  ;; custom-set-faces was added by Custom.
  ;; If you edit it by hand, you could mess it up, so be careful.
