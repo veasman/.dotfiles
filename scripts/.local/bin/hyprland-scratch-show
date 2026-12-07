@@ -8,13 +8,13 @@
 # `windows` block is `<app_id>|<spawn-cmd>`. The script:
 #   1. snapshots current Hyprland clients,
 #   2. for each defined window whose app_id is missing, runs the spawn
-#      cmd in the background (windowrules in hyprland.conf silently
+#      cmd in the background (windowrules in hyprland.lua silently
 #      route them to the right special workspace),
 #   3. waits a tick for the spawn to map (only if anything spawned),
 #   4. toggles the special workspace.
 #
 # Adding a new scratchpad: add a `name)` block here, an autostart
-# `exec-once` in hyprland.conf, the matching windowrule, and a bind.
+# `exec-once` in hyprland.lua, the matching windowrule, and a bind.
 #
 # Uses footclient (foot --server must be running).
 
@@ -24,7 +24,7 @@ name="${1:?usage: hyprland-scratch-show <name>}"
 
 case "$name" in
     todo)
-        windows="scratch-todo|footclient --app-id=scratch-todo nvim $HOME/.dotfiles/personal/TODO.md
+        windows="scratch-todo|footclient --app-id=scratch-todo nvim $HOME/TODO.md
 scratch-glances|footclient --app-id=scratch-glances glances --time 5"
         ;;
     media)

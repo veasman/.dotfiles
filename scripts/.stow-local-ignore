@@ -1,1 +1,3 @@
-\.local
+\.local/cache
+\.local/state
+\.local/share

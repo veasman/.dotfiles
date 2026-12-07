@@ -32,13 +32,13 @@ total_usage=$(jq -r '.data.total_usage // 0' <<<"$credits_json")
 remaining=$(python3 -c "print(max(0.0, $total_credits - $total_usage))" 2>/dev/null)
 
 if [ "$(python3 -c "print('true' if $remaining > 1 else 'false')")" = "true" ]; then
-  text="$ICON \$$(python3 -c "print(f'{$remaining:.2f}')")"
+  text="$ICON   \$$(python3 -c "print(f'{$remaining:.2f}')")"
   class="ok"
 elif [ "$(python3 -c "print('true' if $remaining > 0 else 'false')")" = "true" ]; then
-  text="$ICON \$$(python3 -c "print(f'{$remaining:.2f}')")"
+  text="$ICON   \$$(python3 -c "print(f'{$remaining:.2f}')")"
   class="warning"
 else
-  text="$ICON depleted"
+  text="$ICON   depleted"
   class="critical"
 fi
 
