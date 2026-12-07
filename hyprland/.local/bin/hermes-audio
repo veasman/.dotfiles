@@ -1,23 +1,20 @@
 #!/usr/bin/env sh
-set -eu
+# hermes-audio — waybar audio module using wpctl.
+# Outputs JSON: { "text": "VOL%", "class": "normal|warning|critical|muted" }
 
-SINK=$(pactl get-default-sink 2>/dev/null)
-VOL=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{print int($2 * 100)}')
-MUTED=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -c MUTED || true)
+raw=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || raw="Volume: 0"
+muted=$(printf '%s' "$raw" | grep -cq '\[MUTED\]' 2>/dev/null && echo 1 || echo 0)
+pct=$(printf '%s' "$raw" | sed 's/Volume: //;s/ *\[MUTED\]//' | awk '{printf "%d", $1 * 100}')
+pct="${pct:-0}"
 
-case "$SINK" in
-    bluez_*)
-        [ "$MUTED" -gt 0 ] && ICON=" 󰝟" || ICON=""
-        ;;
-    *)
-        [ "$MUTED" -gt 0 ] && ICON="󰝟" || {
-            [ "$VOL" -lt 30 ] && ICON="󰸈" || [ "$VOL" -lt 60 ] && ICON="󰕿" || ICON="󰕾"
-        }
-        ;;
-esac
-
-if [ "$MUTED" -gt 0 ]; then
-    printf '{"text":"%s","alt":"muted"}\n' "$ICON"
+if [ "$muted" -gt 0 ]; then
+  printf '{"text":"   %d%%","class":"muted"}\n' "$pct"
+elif [ "$pct" -ge 80 ]; then
+  printf '{"text":"   %d%%","class":"critical"}\n' "$pct"
+elif [ "$pct" -ge 50 ]; then
+  printf '{"text":"   %d%%","class":"warning"}\n' "$pct"
+elif [ "$pct" -ge 1 ]; then
+  printf '{"text":"   %d%%","class":"normal"}\n' "$pct"
 else
-    printf '{"text":"%s  %s%%","alt":"unmuted"}\n' "$ICON" "$VOL"
+  printf '{"text":"   %d%%","class":"normal"}\n' "$pct"
 fi

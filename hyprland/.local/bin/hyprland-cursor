@@ -4,7 +4,7 @@
 # Same UX as hyprland-wallpaper, but for cursor themes via
 # `hyprctl setcursor THEME SIZE`. Selection is persisted to
 # ~/.local/state/hypr/cursor-current and re-applied at session start
-# via the `apply` action (run from hyprland.conf exec-once).
+# via the `apply` action (run from hyprland.lua autostart).
 #
 # Themes are scanned from /usr/share/icons, ~/.local/share/icons,
 # and ~/.icons. A theme directory must contain a cursors/ subdir

@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+import json, os, re, socket, subprocess, sys, time, threading
+
+GAME_MATCH_FILE = os.path.expanduser("~/.config/hypr/game-match.conf")
+STATE_DIR = os.path.expanduser("~/.cache/hyprland-game-watch")
+LOG_FILE = os.path.join(STATE_DIR, "watch.log")
+DEBOUNCE_SEC = 1.5
+SUNSHINE_POLL_SEC = 10
+TAILSCALE_TOGGLE = False
+
+def log(msg):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}\n"
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line)
+            f.flush()
+    except Exception:
+        pass
+
+def load_patterns():
+    pats = []
+    try:
+        with open(GAME_MATCH_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                try:
+                    pats.append(re.compile(line, re.IGNORECASE))
+                except re.error as e:
+                    log(f"bad pattern {line!r}: {e}")
+    except FileNotFoundError:
+        pass
+    return pats
+
+PATTERNS = load_patterns()
+
+def run(cmd):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return r.returncode, r.stdout.strip()
+    except Exception as e:
+        return 1, str(e)
+
+def hypr_clients():
+    code, out = run(["hyprctl", "clients", "-j"])
+    if code != 0:
+        return []
+    try:
+        return json.loads(out) if out else []
+    except Exception as e:
+        log(f"clients parse error: {e}")
+        return []
+
+def is_game_client(c):
+    # 1) Wayland content-type when available
+    if (c.get("contentType") or "").lower() == "game":
+        return True
+    cls = c.get("class") or ""
+    icls = c.get("initialClass") or ""
+    title = c.get("title") or ""
+    for p in PATTERNS:
+        if p.search(cls) or p.search(icls) or p.search(title):
+            return True
+    # 2) Heuristic: fullscreen XWayland app often a game (agnostic fallback)
+    try:
+        fs = int(c.get("fullscreen") or 0)
+        fsc = int(c.get("fullscreenClient") or 0)
+    except Exception:
+        fs = fsc = 0
+    if c.get("xwayland") and (fs != 0 or fsc != 0):
+        # avoid obvious non-games? minimal exclude by class
+        low = (cls + " " + icls).lower()
+        if not any(x in low for x in ["browser", "firefox", "floorp", "chrom", "mpv", "vlc"]):
+            return True
+    return False
+
+active_games = set()  # addresses
+tailscale_disabled = False
+lock = threading.Lock()
+pending_enable = None
+
+def sunshine_session_active():
+    """Return True if Sunshine appears to have an active remote/client session.
+    Heuristic: any ESTABLISHED TCP socket owned by sunshine with a non-loopback peer
+    (e.g. Moonlight over LAN/Tailscale). Web UI on localhost is ignored."""
+    try:
+        r = subprocess.run(
+            ["ss", "-Htnp", "state", "established"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+        )
+        for line in (r.stdout or "").splitlines():
+            if "sunshine" not in line:
+                continue
+            # columns: ... Local Address:Port  Peer Address:Port  Process
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            peer = parts[4]
+            if peer.startswith("127.") or peer.startswith("[::1]") or peer.startswith("::1"):
+                continue
+            return True
+    except Exception:
+        pass
+    return False
+
+def tailscale_is_active():
+    code, out = run(["tailscale", "status", "--json"])
+    if code != 0 or not out:
+        # fallback: assume active if status works
+        code2, _ = run(["tailscale", "status"])
+        return code2 == 0
+    try:
+        j = json.loads(out)
+        # BackendState Running means connected/up in general
+        return j.get("BackendState") == "Running"
+    except Exception:
+        return False
+
+def tailscale_down():
+    global tailscale_disabled
+    if not tailscale_is_active() and tailscale_disabled:
+        return
+    log("game active -> tailscale down")
+    code, out = run(["tailscale", "down"])
+    if code != 0:
+        log(f"tailscale down failed: {out}")
+    else:
+        tailscale_disabled = True
+
+def tailscale_up():
+    global tailscale_disabled
+    log("no active games -> tailscale up")
+    code, out = run(["tailscale", "up"])
+    if code != 0:
+        log(f"tailscale up failed: {out}")
+        # keep trying later? mark not disabled so we don't loop weirdly
+    else:
+        tailscale_disabled = False
+
+def recompute(source="event"):
+    global pending_enable
+    if not TAILSCALE_TOGGLE:
+        return
+    with lock:
+        if pending_enable:
+            pending_enable.cancel()
+            pending_enable = None
+        count = len(active_games)
+        if count > 0:
+            if sunshine_session_active():
+                # Remote streaming depends on Tailscale; never disable while session active.
+                if tailscale_disabled:
+                    log("sunshine session active -> ensuring tailscale up")
+                    tailscale_up()
+                else:
+                    log(f"game active but sunshine session active; keeping tailscale up ({source})")
+            elif not tailscale_disabled:
+                tailscale_down()
+        else:
+            # debounce re-enable to avoid flapping on window recreate
+            def do_enable():
+                global pending_enable
+                with lock:
+                    pending_enable = None
+                    if len(active_games) == 0:
+                        tailscale_up()
+            pending_enable = threading.Timer(DEBOUNCE_SEC, do_enable)
+            pending_enable.daemon = True
+            pending_enable.start()
+
+def refresh_full():
+    global active_games
+    clients = hypr_clients()
+    games = {c.get("address") for c in clients if is_game_client(c) and c.get("address")}
+    with lock:
+        active_games = games
+    log(f"full refresh: {len(active_games)} game window(s)")
+    recompute("refresh")
+
+def handle_event(line):
+    # format: EVENT>>DATA
+    if ">>" not in line:
+        return
+    ev, data = line.split(">>", 1)
+    if ev == "openwindow":
+        # DATA: address,workspace,class,title
+        addr = "0x" + data.split(",", 1)[0] if data else ""
+        # find client details
+        for c in hypr_clients():
+            if c.get("address") == addr:
+                if is_game_client(c):
+                    with lock:
+                        active_games.add(addr)
+                    log(f"game opened: {c.get('class')} {addr}")
+                    recompute("open")
+                return
+    elif ev == "closewindow":
+        addr = "0x" + data.strip() if data else ""
+        removed = False
+        with lock:
+            if addr in active_games:
+                active_games.discard(addr)
+                removed = True
+        if removed:
+            log(f"game closed: {addr}")
+            recompute("close")
+    elif ev in ("configreloaded",):
+        global PATTERNS
+        PATTERNS = load_patterns()
+        refresh_full()
+
+def socket_path():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    rd = os.environ.get("XDG_RUNTIME_DIR")
+    if not sig or not rd:
+        return None
+    p = os.path.join(rd, "hypr", sig, ".socket2.sock")
+    return p
+
+def sunshine_poll_loop():
+    while True:
+        time.sleep(SUNSHINE_POLL_SEC)
+        try:
+            with lock:
+                has_games = len(active_games) > 0
+            if has_games:
+                recompute("sunshine-poll")
+        except Exception as e:
+            log(f"sunshine poll error: {e}")
+
+def main():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    log("hyprland-game-watch starting")
+    t = threading.Thread(target=sunshine_poll_loop, daemon=True)
+    t.start()
+    if not TAILSCALE_TOGGLE and not tailscale_is_active():
+        tailscale_up()
+    refresh_full()
+    path = socket_path()
+    if not path or not os.path.exists(path):
+        log("hyprland socket2 not found, exiting")
+        sys.exit(1)
+    while True:
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(path)
+            buf = ""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk.decode("utf-8", errors="ignore")
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    line = line.strip()
+                    if line:
+                        handle_event(line)
+            s.close()
+        except Exception as e:
+            log(f"socket error: {e}")
+        time.sleep(1)
+
+if __name__ == "__main__":
+    main()

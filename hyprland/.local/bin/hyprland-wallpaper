@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # hyprland-wallpaper — preview-cycle wallpaper picker.
 #
-# Driven by the `wallpaper` submap defined in hyprland.conf:
+# Driven by the `wallpaper` submap defined in hyprland.lua:
 #   mod+Shift+w  enter the submap
 #   h/l/←/→      cycle prev/next with live preview
 #   Enter        commit the current preview as the new wallpaper
@@ -11,7 +11,7 @@
 # (`hyprctl hyprpaper preload` + `hyprctl hyprpaper wallpaper`) so
 # the change is instant. Selection is persisted to
 # ~/.local/state/hypr/wallpaper-current; the `apply` action restores
-# it on session start (run from hyprland.conf exec-once).
+# it on session start (run from hyprland.lua autostart).
 #
 # Wallpaper directory defaults to the existing sway wallpapers:
 #   ~/.local/state/sway/wallpapers/

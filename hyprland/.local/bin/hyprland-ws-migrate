@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # hyprland-ws-migrate — one-shot cleanup. Moves windows that still
 # live on legacy global workspaces 1-9 (created before the per-output
-# range rules in hyprland.conf) into the equivalent per-output
+# range rules in hyprland.lua) into the equivalent per-output
 # workspace on whichever monitor each legacy workspace is currently
 # showing on.
 #

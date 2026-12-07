@@ -81,6 +81,71 @@ migrate_external_to() {
     done
 }
 
+# Canonical workspace-id → output affinity for this host, independent of
+# which outputs are currently connected. DP-1 owns base 0 (ws 1-9) and
+# HDMI-A-1 owns base 10 (ws 11-19). Crucially, if a monitor is temporarily
+# absent its range must NOT be reassigned to the monitor that is present —
+# that is exactly what used to strand ws 1-9 on HDMI-A-1 after a flap.
+canonical_monitor_for_id() {
+    case "$HOSTNAME:$1" in
+        computer:[1-9])  echo DP-1 ;;
+        computer:1[1-9]) echo HDMI-A-1 ;;
+        *) echo "" ;;
+    esac
+}
+
+# Space-separated present monitors, DP-1 forced first (it is primary even
+# though it sits physically on the right).
+computer_sorted_monitors() {
+    connected=$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | .name')
+    out=""
+    if printf '%s\n' "$connected" | grep -Fxq "DP-1"; then out="DP-1"; fi
+    for mon in $connected; do
+        [ "$mon" = "DP-1" ] || out="$out $mon"
+    done
+    printf '%s' "$out" | xargs
+}
+
+# Bind each canonical range to its output and keep empty slots alive so a
+# connector flap can't reap them. Canonical (not positional), so running it
+# with only one monitor connected can never rebind the other range.
+pin_workspace_ranges() {
+    hyprctl eval 'hl.workspace_rule({ workspace = "r[1-9]",   monitor = "DP-1",     persistent = true })' >/dev/null 2>&1 || true
+    hyprctl eval 'hl.workspace_rule({ workspace = "r[11-19]", monitor = "HDMI-A-1", persistent = true })' >/dev/null 2>&1 || true
+    log "pin: ws 1-9 -> DP-1, ws 11-19 -> HDMI-A-1"
+}
+
+# Re-home any workspace that drifted onto the wrong output. Uses the
+# canonical id→monitor map above and only moves to a monitor that is
+# currently present (an absent target is left alone until it returns).
+# Cheap + idempotent, so it is safe to run on every event.
+repin_workspaces() {
+    present=" $* "
+    hyprctl workspaces -j 2>/dev/null \
+        | jq -r '.[] | select(.type == "normal") | "\(.id) \(.monitor)"' \
+        | while read -r id mon; do
+            [ "$id" -ge 1 ] 2>/dev/null || continue
+            [ $((id % 10)) -eq 0 ] && continue
+            want=$(canonical_monitor_for_id "$id")
+            [ -n "$want" ] || continue
+            case "$present" in
+                *" $want "*) ;;
+                *) continue ;;
+            esac
+            [ "$mon" = "$want" ] && continue
+            hyprctl dispatch "hl.dsp.workspace.move({ workspace = $id, monitor = \"$want\" })" >/dev/null 2>&1 || true
+            log "repin: ws $id $mon -> $want"
+        done
+}
+
+# Lightweight self-heal used from the socket listener: recompute present
+# monitors and repin. No focus change, no layout re-apply.
+repin_now() {
+    [ "$HOSTNAME" = computer ] || return 0
+    sorted_now=$(computer_sorted_monitors)
+    [ -n "$sorted_now" ] && repin_workspaces $sorted_now
+}
+
 # --- core -------------------------------------------------------------
 apply_profile_universe() {
     all=$(hyprctl monitors -j 2>/dev/null | jq -c '.[]' || true)
@@ -165,29 +230,19 @@ apply_profile_computer() {
     names_connected=$(printf '%s\n' "$all" | jq -r '.name' | sort | tr '\n' ' ')
     log "computer: connected = $names_connected"
 
-    # Skip re-binding if the monitor set hasn't changed — avoids
-    # workspace drift where re-binding recreates workspace instances
-    # and orphans windows on the old IDs (e.g. after DPMS wake).
-    if monitors_unchanged; then
-        log "computer: monitor set unchanged, skipping re-bind"
-        return 0
-    fi
-    save_monitor_cache
-
     # Monitor modes/positions for this host are declared statically in
-    # hyprland.lua (DP-1 @ 1080p120, HDMI-A-1 @ 1080p60). Re-applying
+    # hyprland.lua (HDMI-A-1 at 0x0, DP-1 at 1920x0 / 1440p120). Re-applying
     # them here with hl.monitor() recreates the outputs and can flip the
     # virtual layout, so leave them to the config.
 
-    # Write workspace base offsets so hyprland-ws dispatches to the
-    # right 1-9 range on each monitor (base = index * 10, focused first).
-    focused=$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused) | .name')
-    sorted=$(hyprctl monitors -j 2>/dev/null | jq -r --arg f "${focused:-}" '
-        sort_by(
-            if .name == $f then 0 else 1 end,
-            .x
-        ) | .[] | .name
-    ')
+    # DP-1 stays primary (workspace base 0) even though it is physically
+    # on the right; HDMI-A-1 is secondary (base 10) on the left.
+    connected=$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | .name')
+    sorted=""
+    if printf '%s\n' "$connected" | grep -Fxq "DP-1"; then sorted="DP-1"; fi
+    for mon in $connected; do
+        [ "$mon" = "DP-1" ] || sorted="$sorted $mon"
+    done
     bases_file=$(mktemp)
     index=0
     for mon in $sorted; do
@@ -197,6 +252,19 @@ apply_profile_computer() {
     done
     # Write base offsets so hyprland-ws stays in sync.
     mv "$bases_file" "$WORKSPACE_BASES"
+
+    save_monitor_cache
+
+    # Always (re)assert the canonical DP-1/HDMI-A-1 affinity + persistent
+    # grid. It is idempotent, and doing it unconditionally means a flap where
+    # DP-1 was briefly absent can never leave ws 1-9 permanently bound to
+    # HDMI-A-1.
+    pin_workspace_ranges
+
+    # Pull any workspace that drifted onto the wrong output back home (e.g.
+    # ws 3 landing on HDMI-A-1 after a flap). Canonical mapping, and only
+    # moves to monitors that are currently present.
+    repin_workspaces $sorted
 
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$(echo "$sorted" | head -1)\" })" >/dev/null 2>&1 || true
 }
@@ -254,27 +322,41 @@ rm -f "$MONITOR_CACHE"
 log "start"
 apply_profile
 
-# --- hotswap listener (universe only) ---------------------------------
-# The laptop dock needs to re-bind on connect/disconnect events.
-# The desktop (computer) doesn't need this — re-binding on DPMS wake
-# or connector flap causes workspace drift.
-if [ "$HOSTNAME" = "universe" ]; then
-    SOCK="$RUNTIME/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock"
-    if [ -S "$SOCK" ] && command -v socat >/dev/null 2>&1; then
-        pending_pid=""
-        socat -U - "UNIX-CONNECT:$SOCK" 2>/dev/null | while IFS= read -r line; do
-            case "$line" in
-                monitoradded*|monitorremoved*|monitoraddedv2*|monitorremovedv2*)
-                    log "event: ${line%%>>*}"
-                    # Debounce: collapse rapid connector-flap storms.
-                    if [ -n "$pending_pid" ]; then
-                        kill "$pending_pid" 2>/dev/null || true
-                        wait "$pending_pid" 2>/dev/null || true
-                    fi
-                    { sleep "${HYPR_OUTPUT_PROFILE_SETTLE:-1.2}"; apply_profile; } &
-                    pending_pid=$!
-                    ;;
-            esac
-        done
-    fi
+# --- hotswap listener --------------------------------------------------
+# Re-bind on connect/disconnect events, debounced to collapse connector flaps.
+SOCK="$RUNTIME/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock"
+if [ -S "$SOCK" ] && command -v socat >/dev/null 2>&1; then
+    pending_pid=""
+    pending_repin=""
+    socat -U - "UNIX-CONNECT:$SOCK" 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+            monitoradded*|monitorremoved*|monitoraddedv2*|monitorremovedv2*)
+                log "event: ${line%%>>*}"
+                if [ -n "$pending_pid" ]; then
+                    kill "$pending_pid" 2>/dev/null || true
+                    wait "$pending_pid" 2>/dev/null || true
+                fi
+                {
+                    sleep "${HYPR_OUTPUT_PROFILE_SETTLE:-1.2}"
+                    rm -f "$MONITOR_CACHE"
+                    apply_profile
+                } &
+                pending_pid=$!
+                ;;
+            workspace*|createworkspace*|moveworkspace*)
+                # A workspace appeared or moved monitors. Self-heal: if it
+                # landed on the wrong output, put it back (debounced so a
+                # burst of switch events collapses to one repin).
+                if [ -n "$pending_repin" ]; then
+                    kill "$pending_repin" 2>/dev/null || true
+                    wait "$pending_repin" 2>/dev/null || true
+                fi
+                {
+                    sleep "${HYPR_OUTPUT_PROFILE_REPIN_SETTLE:-0.15}"
+                    repin_now
+                } &
+                pending_repin=$!
+                ;;
+        esac
+    done
 fi

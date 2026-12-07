@@ -1,6 +1,13 @@
 #!/bin/bash
 # hypridle-action — run idle action unless inhibited by fullscreen or gamemode
-# Usage: hypridle-action <lock|dpms-off>
+# Usage: hypridle-action <lock|dpms-off|dpms-on>
+
+case "${1:-}" in
+    dpms-on)
+        hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'
+        exit 0
+        ;;
+esac
 
 inhibited() {
     # Check fullscreen clients (games, fullscreen video)

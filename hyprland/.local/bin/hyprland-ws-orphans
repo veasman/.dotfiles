@@ -1,88 +1,41 @@
 #!/usr/bin/env sh
-# hyprland-ws-orphans — recover windows stranded on "dead" workspaces.
+# hyprland-ws-orphans — fix stray windows after monitor changes.
 #
-# After a hyprctl reload + profile re-apply, workspace bindings change.
-# Windows on old IDs become unreachable via mod+digit because
-# hyprland-ws only dispatches to the current valid ranges. This script
-# finds workspaces whose ID falls outside the valid range for their
-# monitor and moves every client to the corresponding in-range workspace
-# (base + digit).
+# After hot-plug or profile reapply, windows can end up on the wrong
+# monitor. This finds any window whose .monitor field doesn't match
+# the monitor it should be on (per workspace-bases), and moves it to
+# the focused monitor's workspace 1.
 #
-# Reads the monitor→base mapping from the state file written by
-# hyprland-output-profile. Falls back to X-position computation if
-# the file is missing. Idempotent — no-op when all windows are already
-# on valid workspaces.
+# Called by Super+Shift+R after hyprland-output-profile --once.
 
 set -eu
 
 WORKSPACE_BASES="$HOME/.local/state/hypr/workspace-bases"
 
-# Lookup base for a monitor name. Tries the state file first, then
-# falls back to computing from X positions.
-base_for() {
-    local m="$1"
-    if [ -f "$WORKSPACE_BASES" ]; then
-        local b
-        b=$(awk -v m="$m" '$1 == m { print $2; exit }' "$WORKSPACE_BASES")
-        [ -n "$b" ] && { printf '%s' "$b"; return; }
-    fi
-    # Fallback: compute from sorted X positions.
-    [ "$m" = "eDP-1" ] && { printf '0'; return; }
-    local sorted idx
-    sorted=$(hyprctl monitors -j 2>/dev/null | jq -r 'sort_by(.x) | .[] | .name')
-    idx=$(printf '%s\n' "$sorted" | grep -v '^eDP-1$' | grep -nFx "$m" | cut -d: -f1)
-    [ -z "$idx" ] && { printf -- '-1'; return; }
-    printf '%s' "$((idx * 10))"
-}
+# Get all connected monitor IDs (clients report .monitor as an ID).
+monitors=$(hyprctl monitors -j 2>/dev/null | jq -r '.[].id')
+focused=$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused) | .name')
 
-# Check whether workspace id is reachable on the given monitor.
-# hyprland-ws dispatches to base + n where n is 1-9, so the only
-# reachable workspace IDs for a monitor are base+1 through base+9.
-ws_is_valid() {
-    local id="$1" base="$2"
-    local digit=$((id - base))
-    [ "$digit" -ge 1 ] && [ "$digit" -le 9 ]
-}
-
-ws_data=$(hyprctl workspaces -j 2>/dev/null)
-clients=$(hyprctl clients -j 2>/dev/null)
-
-# Find workspaces with windows that are outside valid ranges.
-orphans=$(printf '%s' "$ws_data" \
-    | jq -r '.[] | select(.windows > 0 and .id > 0) | "\(.id) \(.monitor)"')
-
-if [ -z "$orphans" ]; then
-    echo "no orphans."
-    exit 0
-fi
+# If only one monitor, nothing to fix.
+count=$(echo "$monitors" | wc -l)
+[ "$count" -le 1 ] && exit 0
 
 moved=0
-while IFS=' ' read -r id monitor; do
-    base=$(base_for "$monitor")
-    if [ "$base" = "-1" ]; then
-        echo "skip ws $id: unknown monitor '$monitor'" >&2
-        continue
+hyprctl clients -j 2>/dev/null | jq -r '.[] | "\(.address) \(.monitor) \(.workspace.id) \(.workspace.name)"' | while read -r addr mon ws wsname; do
+    # Skip scratchpads (special workspaces) — they should never move.
+    echo "$wsname" | grep -q "^special:" && continue
+    # Check if the window's monitor is still connected.
+    echo "$monitors" | grep -q "^${mon}$" && continue
+    # Monitor is gone — move window to focused monitor's workspace 1.
+    base=0
+    if [ -f "$WORKSPACE_BASES" ]; then
+        b=$(awk -v m="$focused" '$1 == m { print $2; exit }' "$WORKSPACE_BASES")
+        [ -n "$b" ] && base="$b"
     fi
+    target=$((base + 1))
+    hyprctl dispatch "hl.dsp.window.move({ window = \"address:$addr\", workspace = $target })" >/dev/null 2>&1 || true
+    moved=$((moved + 1))
+done
 
-    if ws_is_valid "$id" "$base"; then
-        continue
-    fi
-
-    # Target: base + (id mod 10). Preserves the user's digit (1-9).
-    digit=$((id % 10))
-    [ "$digit" -eq 0 ] && digit=10
-    target=$((base + digit))
-
-    printf '%s' "$clients" \
-        | jq -r --argjson ws "$id" '.[] | select(.workspace.id == $ws) | .address' \
-        | while IFS= read -r addr; do
-            hyprctl dispatch "hl.dsp.window.move({ window = \"address:$addr\", workspace = $target })" \
-                >/dev/null 2>&1 || true
-            echo "  $addr  ws $id → ws $target ($monitor)"
-        done
-    moved=1
-done <<EOF
-$orphans
-EOF
-
-[ "$moved" -eq 0 ] && echo "no orphans."
+# Focus back to primary monitor so keyboard shortcuts land correctly.
+hyprctl dispatch "hl.dsp.focus({ monitor = \"${focused}\" })" >/dev/null 2>&1 || true

@@ -11,12 +11,19 @@
 
 set -eu
 
+# Keep aquamarine on the legacy (non-atomic) DRM path. On this GTX 970 with
+# NVIDIA 580.196.07, atomic commits on DP-1 fail with EINVAL
+# ("ATOMIC_ALLOW_MODESET PAGE_FLIP_EVENT") even at 640x480, causing an endless
+# modeset loop and a frozen/wrong-resolution output. HDMI-A-1 is fine, DP-1 is
+# not. Do not remove this without re-testing atomic on DP-1 first.
+export AQ_NO_ATOMIC=1
+
 if [ -n "${WAYLAND_DISPLAY:-}" ]; then
     echo "Already in a Wayland session — refusing to nest." >&2
     exit 1
 fi
 
-# --- per-hostname config override (sourced by hyprland.conf) ----------
+# --- per-hostname config override (hyprland-host.conf) ----------------
 HOSTNAME=$(uname -n)
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 HOST_CONF="$CONF_DIR/hyprland-host.conf"
