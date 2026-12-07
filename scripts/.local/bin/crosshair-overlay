@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Minimal on-screen crosshair overlay (Wayland layer-shell, click-through)."""
+import argparse
+import signal
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, Gtk, GtkLayerShell as LayerShell
+
+
+class Crosshair(Gtk.Window):
+    def __init__(self, size: int, stroke: float, color: str, opacity: float):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.dot_size = size
+        self.stroke = stroke
+        self.opacity = opacity
+        self.color = Gdk.RGBA()
+        if not self.color.parse(color):
+            self.color.parse("#00ff88")
+
+        pad = 6
+        self.surface = int(max(16, size + stroke * 2 + pad * 2))
+
+        self.set_title("crosshair-overlay")
+        self.set_decorated(False)
+        self.set_accept_focus(False)
+        self.set_app_paintable(True)
+        self.set_default_size(self.surface, self.surface)
+        self.set_size_request(self.surface, self.surface)
+        self.set_resizable(False)
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
+
+        # Small centered layer-shell overlay (no fullscreen window => no input blocking).
+        LayerShell.init_for_window(self)
+        LayerShell.set_namespace(self, "crosshair-overlay")
+        LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
+        LayerShell.set_exclusive_zone(self, -1)
+        # no anchors => centered
+
+        self.connect("draw", self.on_draw)
+        self.connect("realize", self.on_realize)
+        self.connect("destroy", Gtk.main_quit)
+        self.show_all()
+
+    def on_realize(self, _widget):
+        # defensive click-through: empty input region
+        try:
+            empty = cairo.Region(cairo.RectangleInt(0, 0, 0, 0))
+            win = self.get_window()
+            if win is not None:
+                win.input_shape_combine_region(empty, 0, 0)
+            else:
+                self.input_shape_combine_region(empty)
+        except Exception:
+            pass
+
+    def on_draw(self, _widget, cr: cairo.Context):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        alloc = self.get_allocation()
+        cx = alloc.width / 2.0
+        cy = alloc.height / 2.0
+        r = max(1.0, self.dot_size / 2.0)
+
+        cr.set_source_rgba(self.color.red, self.color.green, self.color.blue, self.opacity)
+        cr.set_line_width(self.stroke)
+        cr.arc(cx, cy, r, 0, 2 * 3.141592653589793)
+        cr.stroke()
+        return False
+
+
+def main():
+    p = argparse.ArgumentParser(description="On-screen crosshair overlay")
+    p.add_argument("--size", type=int, default=8, help="circle diameter in pixels (default: 8)")
+    p.add_argument("--stroke", type=float, default=2, help="stroke width (default: 2)")
+    p.add_argument("--color", default="#00ff88", help="color (default: #00ff88)")
+    p.add_argument("--opacity", type=float, default=0.9, help="opacity 0-1 (default: 0.9)")
+    args = p.parse_args()
+
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    Crosshair(size=args.size, stroke=args.stroke, color=args.color, opacity=args.opacity)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

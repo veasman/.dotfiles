@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""
+Hold a trigger key to run a tap macro (optional held keys + repeated taps).
+Usage examples:
+  hold-repeat-key F11 --tap D --down 50 --up 50
+  hold-repeat-key F11 --tap D --down 100 --up 100 --hold W
+  hold-repeat-key F11 --tap D,A --down 50 --up 50 --hold W --jitter 25
+Trigger defaults to F11. While trigger is held: hold --hold keys, then tap --tap keys in sequence.
+"""
+import argparse
+import asyncio
+import random
+import sys
+from evdev import InputDevice, UInput, ecodes, list_devices
+
+
+def keycode(name: str) -> int:
+    n = name.strip().upper()
+    if not n.startswith("KEY_"):
+        n = "KEY_" + n
+    try:
+        return ecodes.ecodes[n]
+    except KeyError:
+        print(f"Unknown key: {name}", file=sys.stderr)
+        sys.exit(2)
+
+
+def find_keyboards(trigger_code: int):
+    devs = []
+    for path in list_devices():
+        d = InputDevice(path)
+        caps = d.capabilities()
+        keys = caps.get(ecodes.EV_KEY, [])
+        if trigger_code in keys and ecodes.KEY_A in keys:
+            devs.append(d)
+        else:
+            d.close()
+    return devs
+
+
+def jittered(base_s: float, pct: float) -> float:
+    """Return a humanized delay: gaussian jitter around base, clamped to +/-pct%."""
+    if pct <= 0 or base_s <= 0:
+        return max(0.0, base_s)
+    sigma = base_s * (pct / 100.0) / 2.5
+    v = random.gauss(base_s, sigma)
+    lo = base_s * max(0.0, 1.0 - pct / 100.0)
+    hi = base_s * (1.0 + pct / 100.0)
+    v = min(hi, max(lo, v))
+    # occasional small extra hesitation for human feel (scales with jitter)
+    if random.random() < min(0.12, pct / 400.0):
+        v += base_s * random.uniform(0.05, 0.25) * (pct / 100.0)
+        v = min(hi * 1.15, v)
+    return max(0.001, v)
+
+
+async def main():
+    p = argparse.ArgumentParser(description="Hold trigger to repeat key taps.")
+    p.add_argument("trigger", nargs="?", default="F11", help="trigger key to hold (default: F11)")
+    p.add_argument("--tap", required=True, help="key(s) to tap, comma-separated to alternate (e.g. D or D,A)")
+    p.add_argument("--down", type=float, default=50, help="key down duration ms (default: 50)")
+    p.add_argument("--up", type=float, default=50, help="delay after key up ms (default: 50)")
+    p.add_argument("--hold", default="", help="key(s) to hold while trigger is held, comma-separated (e.g. W)")
+    p.add_argument("--jitter", type=float, default=0, help="randomization amount in percent (0=off, e.g. 25 for human-like +/-25%%)")
+    args = p.parse_args()
+
+    trigger = keycode(args.trigger)
+    taps = [keycode(k) for k in args.tap.split(",") if k.strip()]
+    holds = [keycode(k) for k in args.hold.split(",") if k.strip()]
+    down_s = max(0, args.down) / 1000.0
+    up_s = max(0, args.up) / 1000.0
+    if not taps:
+        print("No tap keys provided", file=sys.stderr)
+        sys.exit(2)
+
+    keyboards = find_keyboards(trigger)
+    if not keyboards:
+        print("No keyboard devices found (need /dev/input access).", file=sys.stderr)
+        sys.exit(1)
+
+    all_keys = sorted(set(taps + holds))
+    ui = UInput({ecodes.EV_KEY: all_keys}, name="hold-repeat-macro")
+    active = asyncio.Event()
+
+    jitter_txt = f", jitter {args.jitter:g}%" if args.jitter > 0 else ""
+    print(f"Trigger {args.trigger.upper()} -> tap {args.tap.upper()} (down {args.down:g}ms, up {args.up:g}ms{jitter_txt})"
+          + (f" while holding {args.hold.upper()}" if holds else ""))
+    print("Listening on: " + ", ".join(f"{d.path} ({d.name})" for d in keyboards))
+
+    async def emit_loop():
+        idx = 0
+        while True:
+            await active.wait()
+            for k in holds:
+                ui.write(ecodes.EV_KEY, k, 1)
+            if holds:
+                ui.syn()
+            try:
+                while active.is_set():
+                    k = taps[idx % len(taps)]
+                    idx += 1
+                    ui.write(ecodes.EV_KEY, k, 1)
+                    ui.syn()
+                    await asyncio.sleep(jittered(down_s, args.jitter))
+                    ui.write(ecodes.EV_KEY, k, 0)
+                    ui.syn()
+                    await asyncio.sleep(jittered(up_s, args.jitter))
+            finally:
+                # release tap/hold keys on stop
+                if idx > 0:
+                    ui.write(ecodes.EV_KEY, taps[(idx - 1) % len(taps)], 0)
+                for k in holds:
+                    ui.write(ecodes.EV_KEY, k, 0)
+                if idx > 0 or holds:
+                    ui.syn()
+                idx = 0
+
+    loop = asyncio.get_running_loop()
+    live_devices = []
+
+    def make_reader(device):
+        def on_readable():
+            try:
+                for ev in device.read():
+                    if ev.type == ecodes.EV_KEY and ev.code == trigger:
+                        if ev.value == 1:
+                            active.set()
+                        elif ev.value == 0:
+                            active.clear()
+            except (OSError, Exception) as exc:
+                # Device likely disconnected (e.g. ENODEV). Unregister and close
+                # it so asyncio stops re-invoking this callback and flooding logs.
+                try:
+                    loop.remove_reader(device.fd)
+                except Exception:
+                    pass
+                try:
+                    device.close()
+                except Exception:
+                    pass
+                if device in live_devices:
+                    live_devices.remove(device)
+                print(f"Device {device.path} disconnected ({exc}); stopped watching.",
+                      file=sys.stderr)
+        return on_readable
+
+    for dev in keyboards:
+        live_devices.append(dev)
+        loop.add_reader(dev.fd, make_reader(dev))
+
+    try:
+        await emit_loop()
+    finally:
+        for dev in list(live_devices):
+            try:
+                loop.remove_reader(dev.fd)
+            except Exception:
+                pass
+            try:
+                dev.close()
+            except Exception:
+                pass
+        ui.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

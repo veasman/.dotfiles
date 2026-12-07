@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Packaged macro+trivia+crosshair menu (fuzzel dmenu). Trigger key for macros: F11 (hold).
+_self="${BASH_SOURCE[0]}"
+while [ -L "$_self" ]; do _dir="$(cd "$(dirname "$_self")" && pwd)"; _self="$(readlink "$_self")"; [[ "$_self" != /* ]] && _self="$_dir/$_self"; done
+SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
+HOLD_REPEAT="$HOME/.local/bin/hold-repeat-key"
+[[ -x "$SCRIPT_DIR/hold-repeat-key" ]] && HOLD_REPEAT="$SCRIPT_DIR/hold-repeat-key"
+TRIVIA_PY="$HOME/repos/css-trivia-autofill/trivia.py"
+CROSSHAIR="$SCRIPT_DIR/crosshair-overlay"
+
+MACRO_E_CMD=("$HOLD_REPEAT" F11 --tap E --down 40 --up 40 --jitter 38)
+MACRO_WD_CMD=("$HOLD_REPEAT" F11 --hold W --tap D --down 50 --up 50 --jitter 38)
+CROSSHAIR_CMD=("$CROSSHAIR" --size 8 --stroke 2 --color "#00ff88" --opacity 0.9)
+
+macro_status() {
+  local line
+  line=$(pgrep -u "$USER" -af 'hold-repeat-key' | grep -v 'macro-menu' | head -1 || true)
+  if [[ -z "$line" ]]; then echo "off"; return; fi
+  if echo "$line" | grep -q -- '--tap E' && echo "$line" | grep -q -- '--down 50'; then echo "spam-e"
+  elif echo "$line" | grep -q -- '--hold W' && echo "$line" | grep -q -- '--tap D' && echo "$line" | grep -q -- '--down 100'; then echo "holdw-d-50"
+  else echo "custom"; fi
+}
+
+macro_label() {
+  case "$(macro_status)" in
+    spam-e) echo "Spam E (38% jitter)" ;;
+    holdw-d-50) echo "Hold W + tap D 50/50 (38% jitter)" ;;
+    custom) echo "Custom macro" ;;
+    *) echo "OFF" ;;
+  esac
+}
+
+trivia_status() {
+  if pgrep -u "$USER" -af 'css-trivia-autofill/trivia.py' >/dev/null 2>&1; then echo "on"; else echo "off"; fi
+}
+
+crosshair_status() {
+  if pgrep -u "$USER" -af 'crosshair-overlay' >/dev/null 2>&1; then echo "on"; else echo "off"; fi
+}
+
+stop_macros() {
+  pkill -u "$USER" -f "$HOME/.local/bin/hold-repeat-key" 2>/dev/null || true
+  pkill -u "$USER" -f "$SCRIPT_DIR/hold-repeat-key" 2>/dev/null || true
+  pkill -u "$USER" -f "$HOME/.local/bin/f11-e-hold-macro" 2>/dev/null || true
+}
+
+start_macro() {
+  stop_macros
+  # Keep a single rotated copy of the previous run's log, then cap this run's
+  # output at ~20 MiB (ulimit -f) as a safety net against runaway logging.
+  if [[ -s /tmp/macro-menu.log ]]; then
+    mv -f /tmp/macro-menu.log /tmp/macro-menu.log.1 2>/dev/null || true
+  fi
+  (
+    ulimit -f 20480 2>/dev/null || true
+    exec "$@"
+  ) >/tmp/macro-menu.log 2>&1 & disown
+}
+
+stop_trivia() {
+  pkill -u "$USER" -f 'css-trivia-autofill/trivia.py' 2>/dev/null || true
+}
+
+start_trivia() {
+  stop_trivia
+  nohup python3 "$TRIVIA_PY" >/tmp/css-trivia-autofill.log 2>&1 & disown
+}
+
+stop_crosshair() {
+  pkill -u "$USER" -f 'crosshair-overlay' 2>/dev/null || true
+}
+
+start_crosshair() {
+  stop_crosshair
+  nohup "${CROSSHAIR_CMD[@]}" >/tmp/crosshair-overlay.log 2>&1 & disown
+}
+
+ms="$(macro_status)"
+ts="$(trivia_status)"
+cs="$(crosshair_status)"
+
+mark() { # mark current
+  local key="$1" current="$2" label="$3"
+  if [[ "$key" == "$current" ]]; then printf '● %s\n' "$label"; else printf '  %s\n' "$label"; fi
+}
+
+opt_e="$(mark spam-e "$ms" "Spam E (F11, 40/40ms, 38% jitter)")"
+opt_wd="$(mark holdw-d-50 "$ms" "Hold W + tap D 50/50 (F11, 38% jitter)")"
+if [[ "$ts" == "on" ]]; then opt_trivia="● Trivia autocopy: ON (toggle off)"; else opt_trivia="  Trivia autocopy: OFF (toggle on)"; fi
+if [[ "$cs" == "on" ]]; then opt_crosshair="● Crosshair overlay: ON (toggle off)"; else opt_crosshair="  Crosshair overlay: OFF (toggle on)"; fi
+opt_stop="  Stop macro"
+
+prompt="Macro: $(macro_label) | Trivia: ${ts^^} | Crosshair: ${cs^^}"
+FUZZEL=(fuzzel --dmenu --prompt="$prompt> " --width=60)
+[[ -f "$HOME/.config/fuzzel/fuzzel-hyprland.ini" ]] && FUZZEL=(fuzzel --config="$HOME/.config/fuzzel/fuzzel-hyprland.ini" --dmenu --prompt="$prompt> " --width=60)
+
+choice="$(printf '%s\n' "$opt_e" "$opt_wd" "$opt_trivia" "$opt_crosshair" "$opt_stop" | "${FUZZEL[@]}")" || exit 0
+# strip leading marker/spaces
+choice="${choice#● }"
+choice="${choice#  }"
+
+case "$choice" in
+  "Spam E (F11, 40/40ms, 38% jitter)")
+    if [[ "$ms" == "spam-e" ]]; then
+      stop_macros
+      notify-send -a "macro-menu" "Macro stopped" "Spam E" 2>/dev/null || true
+    else
+      start_macro "${MACRO_E_CMD[@]}"
+      notify-send -a "macro-menu" "Macro started" "Spam E (F11, 38% jitter)" 2>/dev/null || true
+    fi
+    ;;
+  "Hold W + tap D 50/50 (F11, 38% jitter)")
+    if [[ "$ms" == "holdw-d-50" ]]; then
+      stop_macros
+      notify-send -a "macro-menu" "Macro stopped" "Hold W + tap D" 2>/dev/null || true
+    else
+      start_macro "${MACRO_WD_CMD[@]}"
+      notify-send -a "macro-menu" "Macro started" "Hold W + tap D 50/50 (F11, 38% jitter)" 2>/dev/null || true
+    fi
+    ;;
+  "Trivia autocopy: ON (toggle off)")
+    stop_trivia
+    notify-send -a "macro-menu" "Trivia autocopy" "OFF" 2>/dev/null || true
+    ;;
+  "Trivia autocopy: OFF (toggle on)")
+    start_trivia
+    notify-send -a "macro-menu" "Trivia autocopy" "ON" 2>/dev/null || true
+    ;;
+  "Crosshair overlay: ON (toggle off)")
+    stop_crosshair
+    notify-send -a "macro-menu" "Crosshair overlay" "OFF" 2>/dev/null || true
+    ;;
+  "Crosshair overlay: OFF (toggle on)")
+    start_crosshair
+    notify-send -a "macro-menu" "Crosshair overlay" "ON" 2>/dev/null || true
+    ;;
+  "Stop macro")
+    stop_macros
+    notify-send -a "macro-menu" "Macro stopped" 2>/dev/null || true
+    ;;
+  *) exit 0 ;;
+esac

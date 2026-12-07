@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""
+Hold F11 to repeatedly send 'e' (50ms delay after each key-up).
+Designed for Wayland/Hyprland (uses evdev + uinput). Run as a user in the 'input' group.
+"""
+import asyncio
+import selectors
+import sys
+from evdev import InputDevice, UInput, ecodes, list_devices
+
+DELAY_MS = 50
+TRIGGER = ecodes.KEY_F11
+OUTPUT_KEY = ecodes.KEY_E
+
+
+def find_keyboards():
+    devs = []
+    for path in list_devices():
+        d = InputDevice(path)
+        caps = d.capabilities()
+        keys = caps.get(ecodes.EV_KEY, [])
+        # heuristic: has F11 and letters -> keyboard-like
+        if TRIGGER in keys and ecodes.KEY_A in keys:
+            devs.append(d)
+        else:
+            d.close()
+    return devs
+
+
+async def main():
+    keyboards = find_keyboards()
+    if not keyboards:
+        print("No keyboard devices found (need /dev/input access).", file=sys.stderr)
+        sys.exit(1)
+    print("Listening on: " + ", ".join(f"{d.path} ({d.name})" for d in keyboards))
+
+    ui = UInput({ecodes.EV_KEY: [OUTPUT_KEY]}, name="autokey-f11-macro")
+    held = False
+    stop = asyncio.Event()
+
+    async def emit_loop():
+        while True:
+            await stop.wait()
+            while stop.is_set():
+                ui.write(ecodes.EV_KEY, OUTPUT_KEY, 1)  # down
+                ui.syn()
+                ui.write(ecodes.EV_KEY, OUTPUT_KEY, 0)  # up
+                ui.syn()
+                await asyncio.sleep(DELAY_MS / 1000)
+
+    loop = asyncio.get_running_loop()
+    for dev in keyboards:
+        def make_reader(device):
+            def on_readable():
+                for ev in device.read():
+                    if ev.type == ecodes.EV_KEY and ev.code == TRIGGER:
+                        if ev.value == 1:    # press
+                            stop.set()
+                        elif ev.value == 0:  # release
+                            stop.clear()
+                        # value == 2 (autorepeat) ignored
+            return on_readable
+        loop.add_reader(dev.fd, make_reader(dev))
+
+    try:
+        await emit_loop()
+    finally:
+        for dev in keyboards:
+            loop.remove_reader(dev.fd)
+            dev.close()
+        ui.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
