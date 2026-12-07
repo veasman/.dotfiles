@@ -13,18 +13,27 @@ local fileManager = "hyprland-terminal lf"
 local launcher    = "fuzzel --config=$HOME/.config/fuzzel/fuzzel-hyprland.ini"
 
 -- ─── Monitors ────────────────────────────────────────────────────────
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
-hl.monitor({ output = "DP-1", mode = "1920x1080@120", position = "1920x0", scale = 1 })
-hl.monitor({ output = "eDP-1", mode = "preferred", position = "auto", scale = 1 })
 
--- Host-specific overrides (see hyprland-host.conf)
-hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@60", position = "auto", scale = 1 })
+hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@60", position = "0x0", scale = 1 })
+hl.monitor({ output = "DP-1", mode = "2560x1440@120", position = "1920x0", scale = 1 })
 
 -- ─── Workspaces ──────────────────────────────────────────────────────
-hl.workspace_rule({ workspace = "r[1-9]" })
-hl.workspace_rule({ workspace = "r[11-19]" })
-hl.workspace_rule({ workspace = "r[21-29]" })
-hl.workspace_rule({ workspace = "r[31-39]" })
+-- Hyprland workspace rules are first-match, so a bare name-only rule would
+-- shadow any monitor/persistent attributes added later via hyprctl eval.
+-- Pin per-output ranges here for the desktop; other hosts (universe) rebind
+-- their 11-19/21-29/31-39 ranges dynamically in hyprland-output-profile.
+--   computer: DP-1 = ws 1-9 (base 0), HDMI-A-1 = ws 11-19 (base 10)
+local function hostname()
+    local f = io.open("/proc/sys/kernel/hostname", "r")
+    if not f then return "" end
+    local h = f:read("*l") or ""
+    f:close()
+    return h
+end
+if hostname() == "computer" then
+    hl.workspace_rule({ workspace = "r[1-9]",   monitor = "DP-1",     persistent = true })
+    hl.workspace_rule({ workspace = "r[11-19]", monitor = "HDMI-A-1", persistent = true })
+end
 
 -- ─── General / decoration ────────────────────────────────────────────
 hl.config({
@@ -99,11 +108,19 @@ hl.config({
         enable_swallow = false,
         on_focus_under_fullscreen = 1,
         exit_window_retains_fullscreen = true,
+        vrr = 0,
+        mouse_move_focuses_monitor = false,
+        mouse_move_enables_dpms = true,
+        key_press_enables_dpms = true,
+    },
+    render = {
+        direct_scanout = 0,
     },
     cursor = {
         inactive_timeout = 2,
         no_warps = false,
         warp_on_change_workspace = true,
+        no_hardware_cursors = 1,
     },
 })
 
@@ -134,9 +151,7 @@ hl.env("_JAVA_AWT_WM_NONREPARENTING", "1")
 hl.env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
 hl.env("GTK_THEME", "Adwaita:dark")
 
-hl.env("DXVK_HDR", "1")
-hl.env("GAMESCOPE_HDR_ENABLED", "1")
-hl.env("ENABLE_HDR_WSI", "1")
+hl.env("LIBVA_DRIVER_NAME", "nvidia")
 
 -- ─── Window / layer rules ────────────────────────────────────────────
 hl.window_rule({ match = { class = "^(pavucontrol)$" }, float = true, size = "60% 60%", center = true })
@@ -148,9 +163,34 @@ hl.window_rule({ match = { class = ".*" }, no_blur = true })
 
 hl.layer_rule({ match = { namespace = "waybar" }, blur = true })
 
+-- ─── Gaming (game-agnostic) ──────────────────────────────────────────
+-- Constrain cursor to game windows when compositor recognizes content as game.
+hl.window_rule({
+    match = { content = "game" },
+    confine_pointer = true,
+    immediate = true,
+    no_dim = true,
+})
+
+-- Fallback confinement for fullscreen apps (helps XWayland titles that don't set contentType=game).
+hl.window_rule({
+    match = { fullscreen = true },
+    confine_pointer = true,
+    immediate = true,
+    no_dim = true,
+})
+
+-- Steam and gamescope explicit tearing/immediate rule
+hl.window_rule({
+    match = { class = "^(steam_app_|gamescope|hl2|cstrike|tf|csgo|cs2|dota)" },
+    confine_pointer = true,
+    immediate = true,
+    no_dim = true,
+})
+
 -- Scratchpads
 hl.window_rule({
-    match = { class = "^(scratch-todo|scratch-glances)$" },
+    match = { class = "^(scratch-todo|scratch-htop)$" },
     workspace = "special:todo silent",
 })
 hl.window_rule({
@@ -158,7 +198,7 @@ hl.window_rule({
     workspace = "special:media silent",
 })
 hl.window_rule({
-    match = { class = "^(scratch-todo|scratch-glances|pulsemixer)$" },
+    match = { class = "^(scratch-todo|scratch-htop|pulsemixer)$" },
     fullscreen_state = "1 0",
 })
 
@@ -173,18 +213,23 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE && systemctl --user restart swayosd-server")
     hl.exec_cmd("hypridle")
     hl.exec_cmd("hyprland-output-profile")
-    hl.exec_cmd("sleep 2 && footclient --app-id=scratch-todo nvim " .. home .. "/.dotfiles/personal/TODO.md")
-    hl.exec_cmd("sleep 4 && footclient --app-id=scratch-glances glances --time 5")
+    hl.exec_cmd("sleep 7 && hyprctl dispatch 'hl.dsp.focus({ monitor = \"DP-1\" })'")
+    -- hl.exec_cmd("sleep 2 && footclient --app-id=scratch-todo nvim " .. home .. "/TODO.md")
+    hl.exec_cmd("sleep 4 && footclient --app-id=scratch-htop htop --time 5")
     hl.exec_cmd("sleep 5 && footclient --app-id=pulsemixer pulsemixer")
 
     -- Host-specific autostart (see hyprland-host.conf)
     hl.exec_cmd("steam")
     hl.exec_cmd("night-light")
+
+    -- Game-agnostic watcher: pointer/perf helper context + auto toggle Tailscale on game open/close
+    hl.exec_cmd("pkill -f '^python3 .*/hyprland-game-watch$' 2>/dev/null; nohup " .. home .. "/.local/bin/hyprland-game-watch >/tmp/hyprland-game-watch.out 2>&1 &")
 end)
 
 -- ─── App launch ──────────────────────────────────────────────────────
 hl.bind(mod .. " + Return", hl.dsp.exec_cmd(terminal))
 hl.bind(mod .. " + D",      hl.dsp.exec_cmd(launcher))
+hl.bind(mod .. " + B",      hl.dsp.exec_cmd("~/.local/bin/macro-menu"))
 hl.bind(mod .. " + E",      hl.dsp.exec_cmd(fileManager))
 hl.bind(mod .. " + SHIFT + V", hl.dsp.exec_cmd("rofi-videos"))
 
@@ -219,7 +264,7 @@ hl.bind(mod .. " + T",         hl.dsp.exec_cmd("hyprland-float-toggle"))
 
 -- ─── Window management ───────────────────────────────────────────────
 hl.bind(mod .. " + Q",         hl.dsp.window.close())
-hl.bind(mod .. " + SHIFT + R", hl.dsp.exec_cmd("hyprctl reload && sleep 0.5 && hyprland-output-profile --once && hyprland-ws-orphans"))
+hl.bind(mod .. " + SHIFT + R", hl.dsp.exec_cmd("hyprctl reload && sleep 0.5 && hyprland-output-profile --once && hyprland-ws-orphans && systemctl --user restart waybar"))
 hl.bind(mod .. " + SHIFT + Q", hl.dsp.exit())
 hl.bind(mod .. " + SHIFT + X", hl.dsp.exec_cmd("hyprlock"))
 
