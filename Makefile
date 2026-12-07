@@ -5,13 +5,16 @@ INSTALL := $(DOTFILES_DIR)/bootstrap/arch/install.sh
 # Allow recipes to start with ">" instead of a TAB.
 .RECIPEPREFIX := >
 
-.PHONY: install dry-run tampermonkey-check tampermonkey-capture guide
+.PHONY: install dry-run reload-waybar tampermonkey-check tampermonkey-capture guide
 
 install:
 >   $(INSTALL)
 
 dry-run:
 >   $(INSTALL) --dry-run
+
+reload-waybar:
+>   systemctl --user restart waybar
 
 tampermonkey-check:
 >   test -f "$(DOTFILES_DIR)/assets/tampermonkey/tampermonkey-backup.zip" && \

@@ -4,7 +4,7 @@
         "free": {
             "npm": "@ai-sdk/openai-compatible",
             "name": "Free",
-            "options": { "baseURL": "http://localhost:3001/v1", "apiKey": "__FREEFLLMAPI_API_KEY__" },
+            "options": { "baseURL": "http://localhost:3001/v1", "apiKey": "{file:~/.config/freellmapi/key}" },
             "models": { "auto": { "name": "Auto" } }
         }
     }

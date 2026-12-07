@@ -219,3 +219,6 @@ alias tclaude='export ANTHROPIC_BASE_URL=http://localhost:3456 && nvm use node &
 alias skater="~/skate3-saves/skater-switch.sh"
 
 export WINEPREFIX=~/.local/share/games/prefixes/default
+
+# Private secrets (API keys etc.) live in ~/.zshrc.local, outside this repo
+[ -f "$HOME/.zshrc.local" ] && source "$HOME/.zshrc.local"

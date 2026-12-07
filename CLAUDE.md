@@ -4,6 +4,9 @@ Personal dotfiles managed with **GNU Stow**. Each top-level directory is a stow 
 - Deploy: `stow -v -R -t "$HOME" <package>`
 - Full install: `make install`
 - Dry run: `make dry-run`
+- Reload bar: `make reload-waybar` (or `mod+shift+r`)
+- `scripts/.local/bin` and `hyprland/.local/bin` both stow into `~/.local/bin`.
+- Runtime state lives in real `~/.local/{state,cache,share}` dirs, not the repo.
 
 ## Color palette (gruvbox, warm — no auto-theming)
 

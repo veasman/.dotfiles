@@ -8,7 +8,7 @@ default_dir=$HOME
 # Wrapper does `$termcmd lf -selection-path <out> <start_dir>`.
 # footclient takes a positional command, so this expands to
 # `footclient --app-id=lf-portal lf -selection-path ...`.
-# The app-id is matched by a windowrule in hyprland.conf so the
+# The app-id is matched by a windowrule in hyprland.lua so the
 # picker opens as a floating, centered modal instead of tiling
 # into whatever workspace is current.
 env=TERMCMD=footclient --app-id=lf-portal

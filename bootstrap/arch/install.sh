@@ -194,11 +194,11 @@ ensure_whiptail() {
     fi
 
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        log "[DRY RUN] sudo pacman -Sy --noconfirm libnewt"
+        log "[DRY RUN] sudo pacman -Syu --noconfirm libnewt"
         return 0
     fi
 
-    sudo pacman -Sy --noconfirm libnewt >>"$LOG_FILE" 2>&1
+    sudo pacman -Syu --noconfirm libnewt >>"$LOG_FILE" 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -397,8 +397,8 @@ ensure_paru() {
     fi
 
     clone_or_update_repo "https://aur.archlinux.org/paru.git" "$PARU_DIR"
-    run_shell "rustup default stable"
-    run_shell "cd '$PARU_DIR' && makepkg -s --noconfirm"
+    run_shell "rustup toolchain install stable --profile minimal --no-self-update"
+    run_shell "cd '$PARU_DIR' && RUSTUP_TOOLCHAIN=stable makepkg -s --noconfirm"
     # Install with explicit sudo (via keepalive) to avoid password prompt
     # from makepkg -i's internal sudo call.
     run_cmd sudo pacman -U --noconfirm "$PARU_DIR"/*.pkg.tar.zst
@@ -423,6 +423,10 @@ svc_enable_start() {
         openrc)
             run_cmd sudo rc-update add "$svc" default
             run_cmd sudo rc-service "$svc" start
+            ;;
+        *)
+            warn "Unknown init system '$INIT_SYSTEM'; cannot enable/start $svc"
+            return 1
             ;;
     esac
 }
@@ -486,7 +490,7 @@ enable_multilib_if_needed() {
         sudo sed -i "/^#\[multilib\]/s/^#//" /etc/pacman.conf
         sudo sed -i "/^#Include = \/etc\/pacman.d\/mirrorlist/s/^#//" /etc/pacman.conf
     '
-    run_cmd sudo pacman -Sy
+    run_cmd sudo pacman -Syu
 }
 
 install_cpu_microcode() {
@@ -503,14 +507,14 @@ install_cpu_microcode() {
 
 install_base_packages() {
     step 3 "Refreshing pacman metadata"
-    run_cmd sudo pacman -Sy
+    run_cmd sudo pacman -Syu
 
     step 5 "Installing bootstrap prerequisites"
     pacman_install base-devel git stow curl wget unzip p7zip pkgconf libnewt openssh
 
     step 8 "Installing shell and terminal tools"
     pacman_install zsh tmux fzf tree ripgrep fd jq htop glances foot \
-                   lf imv chafa pulsemixer
+                   lf imv chafa pulsemixer ttf-firacode-nerd
 
     step 12 "Installing Hyprland desktop stack"
     pacman_install \
@@ -626,6 +630,20 @@ install_gaming_tweaks() {
     if [[ -f "$mod_src" ]]; then
         run_cmd sudo cp "$mod_src" /etc/modprobe.d/99-gaming.conf
     fi
+
+    # Deploy security limits
+    local limits_src="$DOTFILES_DIR/gaming/etc/security/limits.d/99-gaming.conf"
+    if [[ -f "$limits_src" ]]; then
+        run_cmd sudo mkdir -p /etc/security/limits.d
+        run_cmd sudo cp "$limits_src" /etc/security/limits.d/99-gaming.conf
+    fi
+
+    # Enable CPU performance & boost service
+    svc_enable cpu-performance.service 2>/dev/null || true
+
+    if pacman -Qq nvidia-utils &>/dev/null || pacman -Qq nvidia-580xx-utils &>/dev/null || command -v nvidia-smi &>/dev/null; then
+        svc_enable nvidia-persistenced.service 2>/dev/null || true
+    fi
 }
 
 install_sunshine() {
@@ -691,15 +709,6 @@ install_hermes() {
         run_shell "cd '$HERMES_DIR' && uv venv --clear --python 3.13 venv && uv pip install --python venv/bin/python -e ."
     fi
 
-    run_cmd mkdir -p "$HOME/.local/bin"
-    run_shell 'cat > "$HOME/.local/bin/hermes" << "EOF"
-#!/usr/bin/env bash
-unset PYTHONPATH
-unset PYTHONHOME
-exec "$HOME/.hermes/hermes-agent/venv/bin/hermes" "$@"
-EOF'
-    run_cmd chmod +x "$HOME/.local/bin/hermes"
-
     local cfg_dst="$HOME/.hermes/config.yaml"
     local cfg_src="$DOTFILES_DIR/hermes/config.yaml.example"
     if [[ ! -f "$cfg_dst" ]] && [[ -f "$cfg_src" ]]; then
@@ -734,23 +743,53 @@ install_freellmapi() {
 # Stow dotfiles
 # ---------------------------------------------------------------------------
 
+stow_path_ignored() {
+    local package_dir="$1"
+    local rel="$2"
+    local ignore="$package_dir/.stow-local-ignore"
+    local pattern
+
+    [[ -f "$ignore" ]] || return 1
+
+    while IFS= read -r pattern; do
+        [[ -z "$pattern" || "$pattern" == \#* ]] && continue
+        if printf '%s\n' "$rel" | grep -Eq "$pattern"; then
+            return 0
+        fi
+    done < "$ignore"
+
+    return 1
+}
+
 delete_stow_conflicts_for_package() {
     local package_dir="$1"
     local target_root="$2"
+    local backup_root="${STOW_BACKUP_ROOT:-$HOME/.dotfiles-backup}"
+    local backup_dir="$backup_root/$(date +%Y%m%d-%H%M%S)-$(basename "$package_dir")"
 
     while IFS= read -r -d '' src; do
         local rel="${src#"$package_dir"/}"
         [[ -z "$rel" ]] && continue
 
+        # Never touch ignored paths (runtime state, caches, local share).
+        if [[ "$rel" == ".stow-local-ignore" ]] || stow_path_ignored "$package_dir" "$rel"; then
+            continue
+        fi
+
         local dst="$target_root/$rel"
 
+        # Existing symlinks are managed by stow; leave them alone.
         if [[ -L "$dst" ]]; then
             continue
         fi
 
-        if [[ -e "$dst" ]]; then
-            log "[stow] removing conflict: $dst"
-            run_cmd rm -rf "$dst"
+        # Only back up file conflicts. A real directory is merged by stow;
+        # deleting it here would destroy unrelated user data.
+        if [[ -e "$dst" && ! -d "$dst" ]]; then
+            local backup_path="$backup_dir/$rel"
+            log "[stow] backing up conflict: $dst -> $backup_path"
+            run_cmd mkdir -p "$(dirname "$backup_path")"
+            run_cmd mv "$dst" "$backup_path"
         fi
     done < <(find "$package_dir" -mindepth 1 -print0)
 }
@@ -776,35 +815,26 @@ stow_dotfiles() {
         foot
         fuzzel
         git
+        glances
+        gaming
         gtk
         hermes
         hyprland
+        lf
         nvim
         opencode
+        paru
         pmux
         scripts
         shell
+        sunshine
         tmux
-        waybar
         xdg
     )
 
     for pkg in "${packages[@]}"; do
         stow_package_force "$pkg"
     done
-
-    # The hyprland package excludes .local from stow (see
-    # hyprland/.stow-local-ignore — pre-existing absolute-symlink
-    # entries in the scripts package abort sibling-tree analysis).
-    # Symlink each helper script into ~/.local/bin/ manually so it's
-    # on $PATH.
-    if [[ -d "$DOTFILES_DIR/hyprland/.local/bin" ]]; then
-        run_cmd mkdir -p "$HOME/.local/bin"
-        for helper in "$DOTFILES_DIR"/hyprland/.local/bin/*; do
-            [[ -f "$helper" ]] || continue
-            run_cmd ln -sfr "$helper" "$HOME/.local/bin/$(basename "$helper")"
-        done
-    fi
 
     run_cmd fc-cache -f
 
@@ -958,15 +988,23 @@ freellmapi_post() {
         fi
 
         if [[ -n "$key" ]]; then
+            # Store the key outside the repo; opencode.json references it
+            # through {file:~/.config/freellmapi/key}.
+            local key_dir="$HOME/.config/freellmapi"
+            run_cmd mkdir -p "$key_dir"
+            run_cmd chmod 700 "$key_dir"
+            if [[ "$DRY_RUN" -eq 0 ]]; then
+                printf '%s\n' "$key" > "$key_dir/key"
+                chmod 600 "$key_dir/key"
+            else
+                log "[dry-run] write FreeLLMAPI key to $key_dir/key"
+            fi
+            log "FreeLLMAPI API key stored in $key_dir/key"
+
             # Escape sed-special chars in key (&, /, \, newline)
             local key_escaped
             key_escaped=$(printf '%s\n' "$key" | sed -e 's/[\/&]/\\&/g')
 
-            local opencode_config="$HOME/.config/opencode/opencode.json"
-            if [[ -f "$opencode_config" ]]; then
-                run_shell "sed -i \"s/__FREEFLLMAPI_API_KEY__/$key_escaped/\" '$opencode_config'"
-                log "FreeLLMAPI API key synced to opencode config"
-            fi
             local hermes_env="$HOME/.hermes/.env"
             if [[ -f "$hermes_env" ]]; then
                 run_shell "sed -i \"s/^FREEFLLMAPI_API_KEY=.*/FREEFLLMAPI_API_KEY=$key_escaped/\" '$hermes_env'"

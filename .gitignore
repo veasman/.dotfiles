@@ -9,12 +9,13 @@ scripts/.local/bin/pmux
 scripts/.local/bin/pmux-run
 scripts/.local/bin/pmux-cheat
 scripts/.local/bin/decepticon
+scripts/.local/bin/naabu
+scripts/.local/bin/interactsh-client
+scripts/.local/bin/gobuster
 
 # user-local install pointers — version-pinned absolute symlinks that
-# auto-update on every release. They aren't portable across machines
-# and they're what historically blocked stow from cleanly folding
-# scripts/.local/bin/ (stow rejects absolute symlinks in package
-# sources, aborting any sibling-tree analysis).
+# auto-update on every release. They aren't portable across machines,
+# so they live in ~/.local/bin rather than the repo.
 scripts/.local/bin/claude
 scripts/.local/bin/python3.11
 scripts/.local/bin/uv
@@ -22,9 +23,6 @@ scripts/.local/bin/uvx
 scripts/.local/bin/spotdl
 
 # pip/pipx-generated console scripts and local toolchain shims
-scripts/.local/bin/node
-scripts/.local/bin/npm
-scripts/.local/bin/npx
 scripts/.local/bin/yt-dlp
 scripts/.local/bin/onnxruntime_test
 scripts/.local/bin/rapidocr_onnxruntime
@@ -33,29 +31,16 @@ scripts/.local/bin/winetricks
 # Generated at runtime by hyprland-hyprpaper wrapper — conflicts with stow
 hyprland/.config/hypr/hyprpaper-generated.conf
 
-# Hyprland helper symlinks. Bootstrap symlinks each hyprland/.local/bin/*
-# into ~/.local/bin/, which is itself a symlink to scripts/.local/bin/,
-# so they land here at install time. Canonical sources live in
-# hyprland/.local/bin/ (committed); these are absolute-path machine-
-# specific symlinks and don't belong in version control.
-scripts/.local/bin/start-hyprland
-scripts/.local/bin/hyprland-cursor
-scripts/.local/bin/hyprland-float-toggle
-scripts/.local/bin/hyprland-monocle
-scripts/.local/bin/hyprland-output
-scripts/.local/bin/hyprland-output-profile
-scripts/.local/bin/hyprland-wallpaper
-scripts/.local/bin/hyprland-ws
-scripts/.local/bin/hyprland-ws-migrate
-scripts/.local/bin/hypridle-action
-scripts/.local/bin/httpx
-scripts/.local/bin/nuclei
-scripts/.local/bin/loom-ui
-
 # Machine-local caches and state
 scripts/.local/cache/
 scripts/.local/state/
 scripts/.local/share/
+
+# Fonts are provided by ttf-firacode-nerd; don't commit binaries
+fonts/.local/share/fonts/**/*.ttf
+
+# Personal notes stay outside the repo
+personal/
 
 # Generated font metadata
 fonts/**/.uuid
@@ -64,4 +49,8 @@ fonts/**/.uuid
 xdg/.config/dconf/user
 
 # Hermes session logs
-2026*
+/2026*
+
+# One-off editor/rewrite backups
+*.orig
+*.bak
