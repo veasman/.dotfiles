@@ -1,0 +1,33 @@
+#!/usr/bin/env sh
+# waybar-disk — root filesystem usage as Waybar JSON.
+#
+# Emits one line per invocation (waybar's interval handles polling):
+#   {"text":"󰋊  143G/512G","tooltip":"/  28% used · 369G free","class":"normal"}
+#
+# class is normal / warning (>=80%) / critical (>=90%), consumed by
+# #custom-disk.warning / #custom-disk.critical in hyprland-style.css.
+
+set -eu
+
+ICON=$(printf '\363\260\213\212')   # nf-md-harddisk U+F02CA
+
+row=$(df -h --output=used,size,pcent,avail / 2>/dev/null | awk 'NR==2')
+used=$(printf '%s\n' "$row" | awk '{print $1}')
+size=$(printf '%s\n' "$row" | awk '{print $2}')
+pcent=$(printf '%s\n' "$row" | awk '{gsub("%", "", $3); print $3}')
+avail=$(printf '%s\n' "$row" | awk '{print $4}')
+
+if [ -z "$used" ]; then
+    printf '{"text":"%s  ?","tooltip":"disk unavailable","class":"critical"}\n' "$ICON"
+    exit 0
+fi
+
+class=normal
+if [ "$pcent" -ge 90 ]; then
+    class=critical
+elif [ "$pcent" -ge 80 ]; then
+    class=warning
+fi
+
+printf '{"text":"%s   %s/%s","tooltip":"/  %s%% used · %s free","class":"%s"}\n' \
+    "$ICON" "$used" "$size" "$pcent" "$avail" "$class"

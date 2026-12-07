@@ -1,8 +1,7 @@
 // waybar — ~/.config/waybar/hyprland.jsonc
 //
-// Hyprland-side bar. Selected explicitly by hyprland.conf via
-// `waybar -c <this> -s ~/.config/waybar/hyprland-style.css`. The
-// sway-side stays at config.jsonc + style.css.
+// Hyprland-side bar. Selected explicitly by hyprland.lua via
+// `waybar -c <this> -s ~/.config/waybar/hyprland-style.css`.
 //
 // Glyphs use \u JSON escapes for portability (so the file is plain
 // ASCII on disk; waybar's parser turns them into Nerd Font glyphs).
@@ -10,7 +9,7 @@
     "layer": "top",
     "position": "top",
     "height": 32,
-    "spacing": 4,
+    "spacing": 0,
     "margin-top": 8,
     "margin-bottom": 0,
     "margin-left": 8,
@@ -18,7 +17,7 @@
 
     "modules-left":   ["hyprland/workspaces", "hyprland/submap"],
     "modules-center": ["hyprland/window"],
-    "modules-right":  ["custom/claude", "custom/audio", "memory", "custom/network", "battery", "clock"],
+    "modules-right":  ["custom/claude", "custom/audio", "memory", "custom/disk", "custom/network", "battery", "clock"],
 
     "hyprland/workspaces": {
         "disable-scroll": true,
@@ -58,13 +57,13 @@
 
     "clock": {
         //  = nf-fa-calendar
-        "format": "  {:%a %d %b  %H:%M}",
+        "format": "   {:%a %d %b  %H:%M}",
         "tooltip-format": "<big>{:%Y %B}</big>\n<tt><small>{calendar}</small></tt>"
     },
 
     "cpu": {
         //  = nf-fa-microchip
-        "format": "  {usage}%",
+        "format": "   {usage}%",
         "tooltip": false,
         "interval": 2
     },
@@ -72,9 +71,17 @@
     "memory": {
         //  = nf-md-memory
         "states":         { "warning": 75, "critical": 90 },
-        "format": "  {}%",
+        "format": "   {}%",
         "tooltip-format": "{used:0.1f} G / {total:0.1f} G",
         "interval": 5
+    },
+
+    "custom/disk": {
+        "exec": "waybar-disk",
+        "format": "{}",
+        "return-type": "json",
+        "interval": 60,
+        "tooltip": true
     },
 
     "custom/claude": {
@@ -91,11 +98,11 @@
 
     "battery": {
         "states":          { "warning": 30, "critical": 15 },
-        "format":          "{icon}  {capacity}%",
+        "format":          "{icon}   {capacity}%",
         //  = bolt,  = plug
-        "format-charging": "  {capacity}%",
-        "format-plugged":  "  {capacity}%",
-        "format-full":     "  {capacity}%",
+        "format-charging": "   {capacity}%",
+        "format-plugged":  "   {capacity}%",
+        "format-full":     "   {capacity}%",
         // ramp icons for the regular discharging state
         "format-icons":    ["", "", "", "", ""],
         "tooltip-format":  "{timeTo} ({power} W)"

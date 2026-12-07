@@ -36,7 +36,7 @@
 }
 
 /* ── bar window ─────────────────────────────────────────────────── */
-/* Frosted glass card. The blur is set on the layer in hyprland.conf;
+/* Frosted glass card. The blur is set on the layer in hyprland.lua;
  * here the low-alpha bg + soft border + drop shadow give the card its
  * physical weight. */
 window#waybar {
@@ -64,26 +64,27 @@ window#waybar {
  * workspace get a real pill — they're the visual anchors. */
 #cpu,
 #memory,
+#custom-disk,
 #custom-network,
+#custom-audio,
 #battery,
 #pulseaudio,
 #custom-claude,
+#clock,
 #window {
-    padding: 0 12px;
-    margin: 0 2px;
+    padding: 0 8px;
+    margin: 0;
     color: #e8e8e8;
     background: transparent;
     transition: color 200ms ease;
 }
 
-/* Clock = same visual class as other right-side modules. Just a
- * touch more left margin so it sits as the right-edge anchor without
- * crowding battery, and the accent color marks it as the time zone. */
+/* Clock = same spacing as the other right-side modules; the accent
+ * color is what marks it as the time zone. */
 #clock {
     color: @accent;
     background: transparent;
-    margin-left: 6px;
-    margin-right: 10px;
+    font-weight: 600;
 }
 
 /* Submap (when in a binding mode) = inline status badge. */
@@ -148,11 +149,66 @@ window#waybar {
     background: rgba(255, 255, 255, 0.04);
 }
 
+/* Empty persistent slots stay alive in Hyprland (so a connector flap or
+ * DPMS cycle can never reassign/reap them) but are hidden here so the bar
+ * only shows workspaces that contain windows — plus the active one (the
+ * active workspace never gets the .empty class). GTK CSS has no
+ * `display: none`, so collapse the button to zero size instead. NB: the
+ * zero must be a length (`0px`); unitless `font-size: 0` is rejected by
+ * GTK's CSS parser, leaving the digit label to reserve ~9px of width. */
+/* Empty persistent slots stay alive in Hyprland (so a connector flap or
+ * DPMS cycle can never reassign/reap them) but are hidden here so the bar
+ * only shows workspaces that contain windows — plus whichever workspace is
+ * currently selected on a monitor (`.active` = focused output, `.visible` =
+ * the shown workspace on an unfocused output), even when it has no windows.
+ * GTK CSS has no `display: none`, so collapse the button to zero size
+ * instead. NB: the zero must be a length (`0px`); unitless `font-size: 0`
+ * is rejected by GTK's CSS parser, leaving the digit label to reserve
+ * ~9px of width. */
+#workspaces button.empty {
+    opacity: 0;
+    min-width: 0px;
+    min-height: 0px;
+    padding: 0px;
+    margin: 0px;
+    font-size: 0px;
+    border: none;
+}
+#workspaces button.empty label {
+    font-size: 0px;
+    min-width: 0px;
+    padding: 0px;
+    margin: 0px;
+}
+
+/* Re-show the selected workspace even if it is empty. `.active` already
+ * inherits the accent pill from the rule above; `.visible` renders as a
+ * normal idle digit. Both need their sizing/font restored over `.empty`.
+ * NB: labels are sized by the global `*` reset (11pt), NOT by the button's
+ * 10pt — `*` targets the inner label directly, so the button's font-size
+ * never reaches it. Match 11pt here or the digit looks vertically squished. */
+#workspaces button.empty.active,
+#workspaces button.empty.visible {
+    opacity: 1;
+    padding: 2px 9px;
+    margin: 0 1px;
+    font-size: 11pt;
+}
+#workspaces button.empty.active label,
+#workspaces button.empty.visible label {
+    font-size: 11pt;
+    padding: 0px;
+    margin: 0px;
+}
+
 /* ── per-module accents ─────────────────────────────────────────── */
 /* Resting colors are each module's identity. State classes (warning /
  * critical / wifi-*) override these when something demands attention. */
 #cpu                         { color: #d3869b; }
 #memory                      { color: #b8bb26; }
+#custom-disk                 { color: #83a598; }
+#custom-audio                { color: #fabd2f; }
+#custom-audio.muted          { color: #665c54; }
 #custom-network              { color: #8ec07c; }
 #custom-network.wifi-good    { color: #8ec07c; }
 #custom-network.wifi-fair    { color: @warn;   }
@@ -166,12 +222,16 @@ window#waybar {
 /* Without pill backgrounds, color alone has to carry the alert. */
 #cpu.warning,
 #memory.warning,
+#custom-disk.warning,
+#custom-audio.warning,
 #battery.warning {
     color: @warn;
 }
 
 #cpu.critical,
 #memory.critical,
+#custom-disk.critical,
+#custom-audio.critical,
 #battery.critical {
     color: @err;
     text-shadow: 0 0 8px alpha(@err, 0.40);

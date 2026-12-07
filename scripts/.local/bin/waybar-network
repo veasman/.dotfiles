@@ -118,10 +118,10 @@ while :; do
         elif [ "$sig" -ge 40 ]; then class=wifi-fair
         else                         class=wifi-poor
         fi
-        text=$(printf '%s  ↓%s ↑%s' "$ICON_WIFI" "$(fmt "$sm_d")" "$(fmt "$sm_u")")
+        text=$(printf '%s   ↓%s ↑%s' "$ICON_WIFI" "$(fmt "$sm_d")" "$(fmt "$sm_u")")
         tip="$iface: $(ipof "$iface") · signal ${sig}%"
     else
-        text=$(printf '%s  ↓%s ↑%s' "$ICON_ETH" "$(fmt "$sm_d")" "$(fmt "$sm_u")")
+        text=$(printf '%s   ↓%s ↑%s' "$ICON_ETH" "$(fmt "$sm_d")" "$(fmt "$sm_u")")
         class=ethernet
         tip="$iface: $(ipof "$iface")"
     fi
